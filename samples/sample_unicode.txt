@@ -1,0 +1,21 @@
+International Language Samples – Unicode Test File
+
+This file tests correct handling of non-ASCII characters.
+
+Arabic: مرحبا بالعالم
+Urdu: دنیا میں خوش آمدید
+Chinese (Simplified): 你好世界
+Japanese: こんにちは世界
+Korean: 안녕하세요 세상
+Russian: Привет мир
+Greek: Γεια σου κόσμε
+Hindi: नमस्ते दुनिया
+French: Bonjour le monde – avec des accents: é, à, ü, ç, ñ
+German: Ärger über öffentliche Übergänge
+
+Special characters: © ® ™ € £ ¥ — – … « »
+
+Emoji (if supported): 🤖 📄 🔍
+
+The extraction module should handle all of the above without raising errors.
+Encoding: UTF-8.
