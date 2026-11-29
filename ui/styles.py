@@ -533,6 +533,22 @@ footer {
     }
 }
 
+@media (max-width: 430px) {
+    .st-key-mast:has(.st-key-new_chat_btn) {
+        gap: 3px;
+        padding-inline: 8px;
+        flex-wrap: wrap !important;
+    }
+
+    .st-key-mast:has(.st-key-new_chat_btn) > :first-child {
+        flex: 1 0 max-content;
+    }
+
+    .st-key-mast:has(.st-key-new_chat_btn) button {
+        padding-inline: 4px;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .st-key-mast button,
     .st-key-attachments button,

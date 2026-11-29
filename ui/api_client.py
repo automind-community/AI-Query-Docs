@@ -1,15 +1,15 @@
-"""Typed HTTP client and Day 5 adapter stubs for the AI QueryDocs Streamlit UI."""
+"""HTTP client and document schema adapter for the AI QueryDocs Streamlit UI."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
 import os
-from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Literal
+from urllib.parse import quote
 
 from dotenv import load_dotenv
 import httpx
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 load_dotenv()
 
@@ -18,8 +18,22 @@ DEFAULT_API_PORT = 8000
 HEALTH_TIMEOUT_SECONDS = 5.0
 ASK_TIMEOUT_SECONDS = 30.0
 MAX_UPLOAD_SIZE_MB = 10
-MAX_UPLOAD_SIZE_BYTES = MAX_UPLOAD_SIZE_MB * 1024 * 1024
-SUPPORTED_UPLOAD_EXTENSIONS = (".pdf", ".txt")
+
+class DocumentItem(BaseModel):
+    """Stable document fields consumed by the UI."""
+
+    model_config = ConfigDict(strict=True, frozen=True)
+    doc_id: str = Field(min_length=1)
+    filename: str = Field(min_length=1)
+    file_type: Literal["PDF", "TXT"]
+    size_bytes: int = Field(gt=0)
+    uploaded_at: str = Field(min_length=1)
+    status: Literal["stored_mock", "indexed", "failed"]
+
+
+def _normalize_document(payload: dict) -> DocumentItem:
+    # TODO (Day 5 Backend Schema Sync): Map renamed backend fields here for list and upload.
+    return DocumentItem.model_validate(payload)
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +43,8 @@ class ApiResult:
     ok: bool
     data: Any = None
     error: str | None = None
+    status_code: int | None = None
+    offline: bool = False
 
 
 def get_app_name() -> str:
@@ -98,6 +114,7 @@ def _request_json(
     *,
     base_url: str | None = None,
     json_payload: dict[str, Any] | None = None,
+    files: dict[str, tuple[str, bytes, str]] | None = None,
     timeout: float = HEALTH_TIMEOUT_SECONDS,
 ) -> ApiResult:
     """Execute an HTTP JSON request and map failures to user-friendly ApiResult objects."""
@@ -109,12 +126,13 @@ def _request_json(
     url = f"{resolved_base_url}{path}"
     try:
         with httpx.Client(timeout=timeout) as client:
-            response = client.request(method, url, json=json_payload)
+            response = client.request(method, url, json=json_payload, files=files)
             response.raise_for_status()
             payload = response.json()
     except httpx.ConnectError:
         return ApiResult(
             ok=False,
+            offline=True,
             error=(
                 f"Cannot connect to the FastAPI server at {resolved_base_url}. "
                 "Please ensure the backend is running."
@@ -123,6 +141,7 @@ def _request_json(
     except httpx.TimeoutException:
         return ApiResult(
             ok=False,
+            offline=True,
             error=(
                 f"The request to {path} timed out after {timeout:.0f}s. "
                 "Please try again."
@@ -134,10 +153,11 @@ def _request_json(
         message = f"API returned HTTP {status_code}"
         if detail:
             message = f"{message}: {detail}"
-        return ApiResult(ok=False, error=message)
+        return ApiResult(ok=False, error=message, status_code=status_code)
     except httpx.RequestError as exc:
         return ApiResult(
             ok=False,
+            offline=True,
             error=f"Network error while contacting the API: {exc}",
         )
     except ValueError:
@@ -230,144 +250,44 @@ def ask_question(
     )
 
 
-def validate_upload_files(
-    files: Sequence[dict[str, Any]],
-    existing_documents: Sequence[dict[str, Any]] | None = None,
-    *,
-    max_size_bytes: int = MAX_UPLOAD_SIZE_BYTES,
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """Validate candidate upload payloads for extension, file size, and duplicate names."""
-    existing_names = {
-        str(doc.get("filename", "")).strip().lower()
-        for doc in (existing_documents or [])
-        if str(doc.get("filename", "")).strip()
-    }
-    seen_in_batch: set[str] = set()
-    valid_files: list[dict[str, Any]] = []
-    errors: list[str] = []
-
-    for item in files:
-        filename = str(item.get("name") or "").strip()
-        size_bytes = int(item.get("size_bytes") or 0)
-        ext = Path(filename).suffix.lower()
-        normalized_name = filename.lower()
-
-        if not filename:
-            errors.append("Skipped an unnamed file.")
-            continue
-        if ext not in SUPPORTED_UPLOAD_EXTENSIONS:
-            errors.append(
-                f"{filename}: unsupported file type '{ext or 'none'}'. "
-                "Only PDF and TXT files are supported."
-            )
-            continue
-        if size_bytes <= 0:
-            errors.append(f"{filename}: file is empty (0 bytes).")
-            continue
-        if size_bytes > max_size_bytes:
-            errors.append(
-                f"{filename}: exceeds the {format_file_size(max_size_bytes)} limit "
-                f"({format_file_size(size_bytes)})."
-            )
-            continue
-        if normalized_name in existing_names:
-            errors.append(
-                f"{filename}: already uploaded in this session (duplicate filename)."
-            )
-            continue
-        if normalized_name in seen_in_batch:
-            errors.append(
-                f"{filename}: duplicate filename within the selected upload batch."
-            )
-            continue
-
-        seen_in_batch.add(normalized_name)
-        valid_files.append(
-            {
-                "name": filename,
-                "extension": ext,
-                "size_bytes": size_bytes,
-            }
-        )
-
-    return valid_files, errors
+def list_documents() -> ApiResult:
+    """Fetch the current backend inventory in its newest-first order."""
+    result = _request_json("GET", "/documents")
+    if not result.ok:
+        return result
+    try:
+        rows = result.data["documents"]
+        total = result.data["total"]
+        if not isinstance(rows, list) or type(total) is not int or total != len(rows):
+            raise ValueError
+        documents = [_normalize_document(row) for row in rows]
+    except (KeyError, TypeError, ValueError):
+        return ApiResult(ok=False, error="The API returned an invalid document list.")
+    return ApiResult(ok=True, data={"documents": documents, "total": total})
 
 
-# TODO: wire to POST /upload and GET /documents once backend schema is confirmed
-def upload_documents(
-    files: Sequence[dict[str, Any]],
-    existing_documents: Sequence[dict[str, Any]] | None = None,
-    *,
-    max_size_bytes: int = MAX_UPLOAD_SIZE_BYTES,
-) -> ApiResult:
-    """Preview-mode upload adapter that validates files and prepares session records."""
-    valid_files, errors = validate_upload_files(
-        files,
-        existing_documents=existing_documents,
-        max_size_bytes=max_size_bytes,
+def upload_document(filename: str, content_bytes: bytes, content_type: str) -> ApiResult:
+    """Send one native attachment as the backend's multipart file field."""
+    result = _request_json(
+        "POST", "/upload",
+        files={"file": (filename, content_bytes, content_type or "application/octet-stream")},
+        timeout=30.0,
     )
-    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    added_records = [
-        {
-            "filename": item["name"],
-            "file_type": item["extension"].lstrip(".").upper(),
-            "size_bytes": item["size_bytes"],
-            "size_label": format_file_size(item["size_bytes"]),
-            "uploaded_at": timestamp,
-            "status": "Preview (session only)",
-        }
-        for item in valid_files
-    ]
-
-    if not added_records:
-        summary_error = (
-            errors[0] if len(errors) == 1 else "No valid files were available to upload."
-        )
+    if not result.ok:
+        return result
+    try:
+        document = _normalize_document(result.data["document"])
+    except (KeyError, TypeError, ValidationError):
         return ApiResult(
             ok=False,
-            data={"added": [], "rejected": errors, "preview_mode": True},
-            error=summary_error,
+            error="The API returned an invalid upload receipt. Use Refresh to reload sources.",
         )
-
-    return ApiResult(
-        ok=True,
-        data={
-            "added": added_records,
-            "rejected": errors,
-            "preview_mode": True,
-        },
-    )
+    return ApiResult(ok=True, data=document)
 
 
-# TODO: wire to POST /upload and GET /documents once backend schema is confirmed
-def list_documents(session_documents: Sequence[dict[str, Any]]) -> ApiResult:
-    """Preview-mode documents listing adapter returning normalized session records."""
-    return ApiResult(
-        ok=True,
-        data={
-            "documents": list(session_documents),
-            "preview_mode": True,
-        },
-    )
-
-
-# TODO: wire to POST /upload and GET /documents once backend schema is confirmed
-def remove_document(
-    filename: str,
-    session_documents: Sequence[dict[str, Any]],
-) -> ApiResult:
-    """Preview-mode document removal adapter removing a file by filename."""
-    target = filename.strip().lower()
-    remaining = [
-        doc
-        for doc in session_documents
-        if str(doc.get("filename", "")).strip().lower() != target
-    ]
-    return ApiResult(
-        ok=True,
-        data={
-            "documents": remaining,
-            "removed": filename,
-            "preview_mode": True,
-        },
-    )
+def delete_document(doc_id: str) -> ApiResult:
+    """Delete by backend ID. A missing document is already in the requested state."""
+    result = _request_json("DELETE", f"/documents/{quote(doc_id, safe='')}")
+    if result.status_code == 404:
+        return ApiResult(ok=True, status_code=404)
+    return result

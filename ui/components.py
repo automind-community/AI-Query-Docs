@@ -55,64 +55,75 @@ def type_badge(kind: str) -> str:
     return f'<em class="format {normalized.lower()}">{normalized}</em>'
 
 
-def refresh_health() -> None:
-    """Refresh cached API health status in session state."""
-    st.session_state.health = api.check_health()
-
-
-def remove_doc(name: str) -> None:
-    """Remove a session document via the api_client preview adapter."""
+def refresh_workspace() -> None:
+    """Refresh health and sources, retaining the last inventory if a read fails."""
     state = st.session_state
-    result = api.remove_document(name, state.documents)
-    if result.ok and isinstance(result.data, dict):
-        state.documents = list(result.data.get("documents") or [])
-    state.notice = None
+    state.health = api.check_health()
+    result = api.list_documents()
+    if result.ok:
+        state.synced_documents = result.data["documents"]
+    elif result.offline:
+        state.health = result
+    errors = [result.error] if not result.ok else []
+    if not state.health.ok and state.health.error not in errors:
+        errors.append(state.health.error)
+    state.notice = {"errors": errors} if errors else None
 
 
-def clear_all_docs() -> None:
-    """Clear all session-tracked documents."""
+def delete_sources(documents: Sequence[api.DocumentItem]) -> None:
+    """Apply each confirmed deletion, keeping failed items available for retry."""
     state = st.session_state
-    state.documents = []
-    state.notice = None
+    removed = set()
+    errors = []
+    for doc in documents:
+        result = api.delete_document(doc.doc_id)
+        if result.ok:
+            removed.add(doc.doc_id)
+        else:
+            errors.append(f"{doc.filename} — {result.error}")
+            if result.offline:
+                state.health = result
+    state.synced_documents = [doc for doc in state.synced_documents if doc.doc_id not in removed]
+    state.notice = {"errors": errors} if errors else None
 
 
 def _render_sources_popover() -> None:
     """Render the sleek Sources (N) dropdown popover in the top navbar."""
     state = st.session_state
-    docs: list[dict[str, Any]] = state.documents
+    docs: list[api.DocumentItem] = state.synced_documents
     with st.popover(f"Sources ({len(docs)})", key="sources_popover"):
-        st.caption("Text-based PDF & TXT up to 10 MB · No OCR · Session preview")
+        st.caption("Text-based PDF & TXT up to 10 MB · No OCR")
         if not docs:
             st.caption(
                 "Attach PDF or TXT files using the paperclip inside the message bar."
             )
             return
 
-        for idx, doc in enumerate(docs):
-            name = str(doc.get("filename") or f"document-{idx}")
-            file_type = str(doc.get("file_type") or "")
-            size_label = str(doc.get("size_label") or "")
+        for doc in docs:
+            name = doc.filename
+            size_label = api.format_file_size(doc.size_bytes)
             with st.container(horizontal=True, vertical_alignment="center"):
                 with st.container():
                     st.html(
-                        f'<div class="doc">{type_badge(file_type)}'
+                        f'<div class="doc">{type_badge(doc.file_type)}'
                         f"<strong>{escape(name)}</strong>"
                         f"<small>{escape(size_label)}</small></div>"
                     )
                 st.button(
                     "×",
-                    key=f"pop_remove_{idx}_{name}",
+                    key=f"pop_remove_{doc.doc_id}",
                     help=f"Remove {name}",
                     type="tertiary",
-                    on_click=remove_doc,
-                    args=(name,),
+                    on_click=delete_sources,
+                    args=([doc],),
                 )
 
         st.button(
             "Clear all",
             key="pop_clear_all",
             type="tertiary",
-            on_click=clear_all_docs,
+            on_click=delete_sources,
+            args=(docs,),
         )
 
 
@@ -145,27 +156,27 @@ def header() -> None:
                 st.json(state.health.data)
             else:
                 st.text(state.health.error or "Unable to reach the FastAPI server.")
-            st.button("Refresh", key="refresh_health_btn", on_click=refresh_health)
+            st.button("Refresh", key="refresh_health_btn", on_click=refresh_workspace)
 
 
 def attachments() -> None:
     """Render compact removable file chips above the composer when docs exist."""
-    docs: list[dict[str, Any]] = st.session_state.documents
+    docs: list[api.DocumentItem] = st.session_state.synced_documents
     if not docs:
         return
 
     with st.container(horizontal=True, key="attachments", gap="small"):
-        for idx, doc in enumerate(docs):
-            name = str(doc.get("filename") or f"file-{idx}")
-            kind = str(doc.get("file_type") or "")
-            size_label = str(doc.get("size_label") or "")
+        for doc in docs:
+            name = doc.filename
+            kind = doc.file_type
+            size_label = api.format_file_size(doc.size_bytes)
             label = name if len(name) <= 26 else name[:23] + "…"
             st.button(
                 f"**{kind}** · {label} · {size_label} ×",
-                key=f"pill_{kind}_{idx}",
+                key=f"pill_{kind}_{doc.doc_id}",
                 help=f"Remove {name}",
-                on_click=remove_doc,
-                args=(name,),
+                on_click=delete_sources,
+                args=([doc],),
             )
 
 
@@ -239,23 +250,21 @@ def render_notice() -> None:
         st.html(f'<div class="quiet-notice warn">{escape(str(err))}</div>')
 
 
-def _ingest_uploaded_files(files: Sequence[Any]) -> tuple[list[dict[str, Any]], list[str]]:
-    """Validate and add attached files to session state via api_client.upload_documents."""
-    candidates = [
-        {"name": f.name, "size_bytes": f.size}
-        for f in files
-        if hasattr(f, "name") and hasattr(f, "size")
-    ]
-    if not candidates:
-        return [], []
-
-    result = api.upload_documents(candidates, st.session_state.documents)
-    data = result.data if isinstance(result.data, dict) else {}
-    added = list(data.get("added") or [])
-    rejected = list(data.get("rejected") or [])
-    if added:
-        st.session_state.documents.extend(added)
-    return added, rejected
+def _ingest_uploaded_files(files: Sequence[Any]) -> tuple[int, list[str]]:
+    """Upload each attachment independently and keep confirmed backend records."""
+    state = st.session_state
+    added = 0
+    errors = []
+    for file in files:
+        result = api.upload_document(file.name, file.getvalue(), file.type)
+        if result.ok:
+            state.synced_documents.insert(0, result.data)
+            added += 1
+        else:
+            errors.append(f"{file.name} — {result.error}")
+            if result.offline:
+                state.health = result
+    return added, errors
 
 
 def _extract_submission(raw_submission: Any) -> tuple[str, list[Any]]:
@@ -300,10 +309,9 @@ def submit(submission) -> None:
     cleaned_text = raw_text.strip()
 
     if attached_files:
-        added, rejected = _ingest_uploaded_files(attached_files)
-        count = len(added)
+        count, rejected = _ingest_uploaded_files(attached_files)
         st.session_state.notice = {
-            "ok": f"{count} source{'s' if count != 1 else ''} attached to session preview." if count else "",
+            "ok": f"{count} source{'s' if count != 1 else ''} uploaded." if count else "",
             "errors": rejected,
         }
     if not cleaned_text:
@@ -326,6 +334,8 @@ def submit(submission) -> None:
             }
         )
     else:
+        if result.offline:
+            st.session_state.health = result
         messages.append(
             {
                 "role": "assistant",

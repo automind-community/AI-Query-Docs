@@ -18,10 +18,10 @@ def init_session_state() -> None:
     """Initialize required session state keys cleanly."""
     state = st.session_state
     state.setdefault("messages", [])
-    state.setdefault("documents", [])
     state.setdefault("notice", None)
-    if "health" not in state:
-        state.health = api_client.check_health()
+    if "synced_documents" not in state:
+        state.synced_documents = []
+        components.refresh_workspace()
 
 
 def main() -> None:
