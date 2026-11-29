@@ -1,0 +1,10 @@
+# Core database / ORM
+sqlalchemy>=2.0
+psycopg2-binary>=2.9
+python-dotenv>=1.0
+
+# Supabase (client SDK - used later for storage/auth, optional for Day 1)
+# supabase>=2.0
+
+# pgvector python helpers (needed when we create embeddings, not Day 1)
+# pgvector>=0.3
