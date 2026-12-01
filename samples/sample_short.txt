@@ -1,0 +1,36 @@
+Introduction to Machine Learning
+
+Machine learning is a branch of artificial intelligence that enables systems to learn
+and improve from experience without being explicitly programmed. It focuses on
+developing computer programs that can access data and use it to learn for themselves.
+
+The process begins with observations or data, such as examples, direct experience, or
+instruction. The goal is to allow computers to learn automatically without human
+intervention and adjust actions accordingly.
+
+Types of Machine Learning
+
+1. Supervised Learning
+   In supervised learning, the algorithm is trained on labelled data. The model learns
+   to map input features to output labels. Common examples include classification and
+   regression tasks.
+
+2. Unsupervised Learning
+   Unsupervised learning works on unlabelled data. The system tries to learn patterns
+   and structure from the input data without any external guidance. Clustering and
+   dimensionality reduction are typical use cases.
+
+3. Reinforcement Learning
+   In reinforcement learning, an agent learns to make decisions by interacting with an
+   environment. It receives rewards or penalties based on its actions and learns to
+   maximise cumulative reward over time.
+
+Applications of Machine Learning
+
+Machine learning is widely used across many industries. In healthcare, it assists in
+disease diagnosis and drug discovery. In finance, it powers fraud detection and
+algorithmic trading. In natural language processing, it enables chatbots, translation
+services, and sentiment analysis.
+
+The rapid advancement of hardware and the availability of large datasets have driven
+significant progress in machine learning over the past decade.

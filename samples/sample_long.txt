@@ -1,0 +1,202 @@
+Comprehensive Guide to Python Programming
+
+Chapter 1: Introduction to Python
+
+Python is a high-level, interpreted, general-purpose programming language. Its design
+philosophy emphasises code readability, and its syntax allows programmers to express
+concepts in fewer lines of code than would be possible in languages such as C++ or Java.
+Python was created by Guido van Rossum and first released in 1991.
+
+Python supports multiple programming paradigms, including structured (particularly
+procedural), object-oriented, and functional programming. It is often described as a
+"batteries included" language due to its comprehensive standard library.
+
+Python is dynamically typed and garbage-collected. It uses indentation to delimit code
+blocks rather than curly braces, which enforces a clean and consistent style.
+
+Chapter 2: Variables and Data Types
+
+Variables in Python do not need to be declared before use. The type is inferred at
+runtime based on the assigned value.
+
+Basic data types include:
+- int: Integer numbers, e.g. x = 42
+- float: Floating-point numbers, e.g. y = 3.14
+- str: Strings of characters, e.g. name = "Alice"
+- bool: Boolean values, True or False
+- NoneType: Represents the absence of a value, None
+
+Python also supports complex numbers, bytes, and byte arrays.
+
+Collection types:
+- list: Ordered, mutable sequence, e.g. [1, 2, 3]
+- tuple: Ordered, immutable sequence, e.g. (1, 2, 3)
+- set: Unordered collection of unique elements, e.g. {1, 2, 3}
+- dict: Key-value mapping, e.g. {"name": "Alice", "age": 30}
+
+Chapter 3: Control Flow
+
+Python provides several control flow statements:
+
+If statements:
+  if condition:
+      do_something()
+  elif other_condition:
+      do_other()
+  else:
+      fallback()
+
+For loops iterate over any iterable:
+  for item in collection:
+      process(item)
+
+While loops continue as long as a condition is true:
+  while condition:
+      do_work()
+
+The break statement exits a loop early. The continue statement skips to the next
+iteration. The pass statement is a no-operation placeholder.
+
+Chapter 4: Functions
+
+Functions are defined using the def keyword:
+
+  def greet(name, greeting="Hello"):
+      return f"{greeting}, {name}!"
+
+Python supports default arguments, keyword arguments, *args for variable positional
+arguments, and **kwargs for variable keyword arguments.
+
+Lambda functions are anonymous single-expression functions:
+  square = lambda x: x ** 2
+
+Chapter 5: Object-Oriented Programming
+
+Python uses classes to define objects:
+
+  class Animal:
+      def __init__(self, name, species):
+          self.name = name
+          self.species = species
+
+      def speak(self):
+          return f"{self.name} makes a sound."
+
+  class Dog(Animal):
+      def speak(self):
+          return f"{self.name} barks."
+
+Python supports single and multiple inheritance. The super() function allows calling
+parent class methods.
+
+Encapsulation is achieved via naming conventions: a single underscore prefix (_x)
+indicates a protected attribute; a double underscore (__x) triggers name mangling.
+
+Chapter 6: Modules and Packages
+
+A module is a Python file containing definitions and statements. Packages are directories
+containing an __init__.py file and one or more modules.
+
+Import examples:
+  import os
+  from pathlib import Path
+  from collections import defaultdict, Counter
+
+The Python Package Index (PyPI) hosts thousands of third-party packages. pip is the
+standard package manager: pip install package_name.
+
+Virtual environments isolate project dependencies:
+  python -m venv venv
+  source venv/bin/activate   # Linux/Mac
+  venv\Scripts\activate      # Windows
+
+Chapter 7: Error Handling
+
+Python uses try/except blocks for error handling:
+
+  try:
+      result = 10 / 0
+  except ZeroDivisionError as e:
+      print(f"Error: {e}")
+  except (TypeError, ValueError) as e:
+      print(f"Type or value error: {e}")
+  else:
+      print("No errors")
+  finally:
+      print("Always runs")
+
+Custom exceptions are created by subclassing Exception:
+  class MyError(Exception):
+      pass
+
+Chapter 8: File I/O
+
+Reading files:
+  with open("file.txt", "r", encoding="utf-8") as f:
+      content = f.read()
+
+Writing files:
+  with open("output.txt", "w", encoding="utf-8") as f:
+      f.write("Hello, world!")
+
+The pathlib module provides an object-oriented interface:
+  from pathlib import Path
+  text = Path("file.txt").read_text(encoding="utf-8")
+
+Chapter 9: Comprehensions
+
+List comprehensions provide a concise way to create lists:
+  squares = [x**2 for x in range(10)]
+
+Dict comprehensions:
+  word_lengths = {word: len(word) for word in ["apple", "banana", "cherry"]}
+
+Set comprehensions:
+  unique_lengths = {len(word) for word in ["apple", "banana", "cherry"]}
+
+Generator expressions are lazy (computed on demand):
+  total = sum(x**2 for x in range(1000000))
+
+Chapter 10: Decorators and Context Managers
+
+Decorators modify functions or classes. The @property decorator creates managed
+attributes. @staticmethod and @classmethod define methods that do not require a
+class instance.
+
+Context managers handle setup/teardown via __enter__ and __exit__ methods, commonly
+used with the with statement. The contextlib module provides helpers for creating
+context managers from generator functions.
+
+Chapter 11: Concurrency
+
+Python provides threading, multiprocessing, and async/await for concurrency.
+
+The Global Interpreter Lock (GIL) limits CPU-bound parallelism in threads. For
+CPU-bound workloads, use the multiprocessing module. For I/O-bound workloads,
+asyncio with async/await is highly efficient.
+
+asyncio example:
+  import asyncio
+
+  async def fetch_data():
+      await asyncio.sleep(1)
+      return "data"
+
+  asyncio.run(fetch_data())
+
+Chapter 12: Testing
+
+Python's built-in unittest module provides a framework for writing and running tests.
+pytest is the most popular third-party testing tool, known for its simple syntax and
+powerful features.
+
+Writing a test with pytest:
+  def test_addition():
+      assert 1 + 1 == 2
+
+Fixtures, parametrize, and markers make tests composable and flexible. Test coverage
+is measured with pytest-cov.
+
+This guide covered the core Python language features. The language's simplicity,
+readability, and extensive ecosystem make it one of the most popular programming
+languages in the world.
