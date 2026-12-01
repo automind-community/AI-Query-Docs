@@ -13,12 +13,13 @@ Attribute-name note:
     ``chunk_metadata`` (Chunk).  The column= argument makes sure the
     actual Postgres column is still named ``metadata``.
 
-Embedding column note (Day 2):
-    The ``pgvector`` Python package is not installed yet (it is commented
-    out in requirements.txt).  The ``embedding`` column is declared as
-    ``Text`` here as a placeholder.  It will be replaced with the proper
-    ``Vector(n)`` type on Day 3 once the embedding model and dimension are
-    confirmed.
+Embedding column (Day 3):
+    Model: sentence-transformers/all-MiniLM-L6-v2
+    Dimension: 384
+    The ``pgvector`` package provides the ``Vector`` column type.
+    The live Supabase schema requires:
+        ALTER TABLE chunks ADD COLUMN IF NOT EXISTS embedding vector(384);
+    Run database/migrate_v2.py to apply this to Supabase.
 """
 
 import uuid
@@ -35,6 +36,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from pgvector.sqlalchemy import Vector
 
 
 # ---------------------------------------------------------------------------
@@ -120,25 +122,23 @@ class Chunk(Base):
     """
     Represents one text chunk extracted from a Document.
 
-    PROVISIONAL schema — pending confirmation from the document-processing
-    team:
-
+    Schema notes:
     - ``page_number`` may become an array if chunks span multiple pages.
-    - ``embedding`` will be replaced with ``Vector(n)`` on Day 3 once the
-      model is selected and the pgvector Python package is added.
-    - Additional metadata fields (section heading, bounding box, …) may
-      be added.
+    - ``embedding`` stores a 384-dimensional float32 vector produced by
+      ``sentence-transformers/all-MiniLM-L6-v2``.  Requires the
+      ``pgvector`` Postgres extension and ``pgvector`` Python package.
+    - Additional metadata fields may be added after team confirmation.
 
     Attributes:
-        id:            UUID primary key, generated client-side.
-        document_id:   FK → documents.id (ON DELETE CASCADE).
-        chunk_index:   0-based position within the parent document.
-        text:          Raw text content of this chunk.
-        page_number:   Source page (provisional; may become int[]).
-        embedding:     Placeholder Text column; will become Vector(n) Day 3.
+        id:             UUID primary key, generated client-side.
+        document_id:    FK → documents.id (ON DELETE CASCADE).
+        chunk_index:    0-based position within the parent document.
+        text:           Raw text content of this chunk.
+        page_number:    Source page (provisional; may become int[]).
+        embedding:      384-dim vector (Vector(384)); None until embedded.
         chunk_metadata: Flexible JSONB bag (maps to column ``metadata``).
-        created_at:    UTC timestamp set on creation.
-        document:      Back-reference to the parent Document.
+        created_at:     UTC timestamp set on creation.
+        document:       Back-reference to the parent Document.
     """
 
     __tablename__ = "chunks"
@@ -166,10 +166,12 @@ class Chunk(Base):
     # Source page number.  Provisional — may change to an array type later.
     page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
-    # TODO (Day 3): Replace with Vector(n) once embedding model is confirmed
-    # and pgvector package is added to requirements.txt.
-    # embedding: Mapped[list[float] | None] = mapped_column(Vector(1536), nullable=True)
-    embedding: Mapped[str | None] = mapped_column(Text, nullable=True)  # PLACEHOLDER
+    # 384-dimensional embedding vector from all-MiniLM-L6-v2.
+    # Stored as vector(384) in Postgres (requires pgvector extension).
+    # None until embeddings/service.py has been run on this chunk.
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(384), nullable=True
+    )
 
     # Spare JSON bag for any extra fields from the document-processing team.
     # Python attribute is ``chunk_metadata``; the DB column is ``metadata``.

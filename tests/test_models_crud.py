@@ -165,11 +165,12 @@ class TestChunkModel:
         )
         assert chunk.chunk_metadata["section"] == "intro"
 
-    def test_embedding_placeholder_is_text_column(self):
-        """Embedding must remain a Text placeholder (not Vector) until Day 3."""
-        from sqlalchemy import Text
+    def test_embedding_is_vector_384(self):
+        """Chunk.embedding must use pgvector Vector(384) — confirmed Day 3."""
+        from pgvector.sqlalchemy import Vector
         col = Chunk.__table__.columns["embedding"]
-        assert isinstance(col.type, Text)
+        assert isinstance(col.type, Vector)
+        assert col.type.dim == 384
 
     def test_repr(self):
         chunk = Chunk(document_id=uuid.uuid4(), text="x", chunk_index=3)

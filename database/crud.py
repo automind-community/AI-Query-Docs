@@ -162,12 +162,10 @@ def create_chunk(
     chunk_index: int | None = None,
     page_number: int | None = None,
     chunk_metadata: dict | None = None,
+    embedding: list[float] | None = None,
 ) -> Chunk:
     """
     Insert a new Chunk row linked to an existing Document.
-
-    Note: ``embedding`` is intentionally omitted here (Day 2 scope).
-    It will be added in the embeddings module on Day 3.
 
     Args:
         session:        Active SQLAlchemy session.
@@ -177,6 +175,9 @@ def create_chunk(
         page_number:    Source page number (provisional — may change to array).
         chunk_metadata: Extra fields from the document-processing team.
                         Stored in the ``metadata`` JSONB column.
+        embedding:      384-dimensional float list from the embedding service.
+                        Pass ``None`` to leave the vector unpopulated (can be
+                        set later via ``set_chunk_embedding``).
 
     Returns:
         The newly created :class:`Chunk` instance (pending commit).
@@ -187,6 +188,7 @@ def create_chunk(
         chunk_index=chunk_index,
         page_number=page_number,
         chunk_metadata=chunk_metadata or {},
+        embedding=embedding,
     )
     session.add(chunk)
     return chunk
@@ -200,6 +202,33 @@ def get_chunk(session: Session, chunk_id: uuid.UUID) -> Chunk | None:
         The :class:`Chunk` instance, or ``None`` if not found.
     """
     return session.get(Chunk, chunk_id)
+
+
+def set_chunk_embedding(
+    session: Session,
+    chunk_id: uuid.UUID,
+    embedding: list[float],
+) -> bool:
+    """
+    Update the ``embedding`` vector on an existing Chunk row.
+
+    Use this when chunks are created first (without embeddings) and
+    embedded in a separate pass.
+
+    Args:
+        session:    Active SQLAlchemy session.
+        chunk_id:   UUID of the Chunk to update.
+        embedding:  384-dimensional float list from the embedding service.
+
+    Returns:
+        ``True`` if the chunk was found and updated, ``False`` if not found.
+        The update is staged but NOT committed yet.
+    """
+    chunk = session.get(Chunk, chunk_id)
+    if chunk is None:
+        return False
+    chunk.embedding = embedding
+    return True
 
 
 def list_chunks_for_document(
