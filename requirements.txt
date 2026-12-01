@@ -11,6 +11,8 @@ fastapi>=0.165.0,<1
 pydantic>=2,<3
 uvicorn
 python-multipart
+streamlit
+httpx
 httpx2>=2,<3  # FastAPI TestClient transport
 
 # Supabase (client SDK - used later for storage/auth, optional for Day 1)
