@@ -15,8 +15,15 @@ streamlit
 httpx
 httpx2>=2,<3  # FastAPI TestClient transport
 
+# pgvector: PostgreSQL vector type support for SQLAlchemy (Day 3+)
+pgvector>=0.3
+
+# Embeddings: local sentence-transformer model, no API key required
+# Model: sentence-transformers/all-MiniLM-L6-v2  — 384 dimensions
+sentence-transformers>=3.0
+
 # Supabase (client SDK - used later for storage/auth, optional for Day 1)
 # supabase>=2.0
 
-# pgvector python helpers (needed when we create embeddings, not Day 1)
-# pgvector>=0.3
+# Groq LLM client (Day 4 — answer generation)
+# groq>=0.9
