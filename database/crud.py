@@ -271,3 +271,64 @@ def delete_chunks_for_document(
         .delete(synchronize_session="fetch")
     )
     return count
+
+
+# ---------------------------------------------------------------------------
+# Vector similarity search
+# ---------------------------------------------------------------------------
+
+def search_similar_chunks(
+    session: Session,
+    query_vector: list[float],
+    top_k: int = 5,
+) -> list[tuple[Chunk, float]]:
+    """
+    Return the top-k Chunks closest to ``query_vector`` by cosine distance.
+
+    Uses pgvector's ``<=>`` cosine-distance operator, which is registered on
+    the ``Vector`` column type by ``pgvector.sqlalchemy``.  Results are
+    ordered closest-first (smallest cosine distance = most similar).
+
+    A *similarity score* in [0, 1] is derived as ``1 - cosine_distance`` so
+    that callers receive an intuitive "higher is more similar" value.
+
+    Only chunks that have a non-NULL embedding are considered — chunks that
+    were saved before embeddings were generated are excluded automatically.
+
+    Args:
+        session:       Active SQLAlchemy session.
+        query_vector:  384-dimensional float list (from EmbeddingService).
+        top_k:         Maximum number of results to return (default 5).
+                       Must be a positive integer.
+
+    Returns:
+        List of ``(Chunk, similarity_score)`` tuples, ordered by similarity
+        descending (best match first).  Empty list when no embedded chunks
+        exist or when no results are found.
+
+    Raises:
+        ValueError:  If ``top_k`` is not a positive integer, or if
+                     ``query_vector`` is empty.
+    """
+    if top_k < 1:
+        raise ValueError(f"top_k must be at least 1, got {top_k}.")
+    if not query_vector:
+        raise ValueError("query_vector must be a non-empty list.")
+
+    distance = Chunk.embedding.cosine_distance(query_vector).label("distance")
+
+    rows = (
+        session.query(Chunk, distance)
+        .filter(Chunk.embedding.is_not(None))
+        .order_by(distance.asc())
+        .limit(top_k)
+        .all()
+    )
+
+    # Convert cosine distance → similarity score: similarity = 1 - distance.
+    # Cosine distance is in [0, 2]; cosine similarity is in [-1, 1].
+    # Clamp to [0, 1] so callers always get a clean percentage-style score.
+    return [
+        (chunk, max(0.0, min(1.0, 1.0 - float(dist))))
+        for chunk, dist in rows
+    ]

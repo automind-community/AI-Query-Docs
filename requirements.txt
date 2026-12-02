@@ -25,5 +25,5 @@ sentence-transformers>=3.0
 # Supabase (client SDK - used later for storage/auth, optional for Day 1)
 # supabase>=2.0
 
-# Groq LLM client (Day 4 — answer generation)
-# groq>=0.9
+# Groq LLM client (Day 5 — answer generation)
+groq>=0.9
