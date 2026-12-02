@@ -3,6 +3,18 @@ sqlalchemy>=2.0
 psycopg2-binary>=2.9
 python-dotenv>=1.0
 
+# Document processing (Day 1-3)
+PyMuPDF>=1.24.0          # PDF text extraction (fitz)
+
+# API (Gul Shair's module)
+fastapi>=0.165.0,<1
+pydantic>=2,<3
+uvicorn
+python-multipart
+streamlit
+httpx
+httpx2>=2,<3  # FastAPI TestClient transport
+
 # pgvector: PostgreSQL vector type support for SQLAlchemy (Day 3+)
 pgvector>=0.3
 
@@ -10,7 +22,7 @@ pgvector>=0.3
 # Model: sentence-transformers/all-MiniLM-L6-v2  — 384 dimensions
 sentence-transformers>=3.0
 
-# Supabase client SDK (used later for storage/auth)
+# Supabase (client SDK - used later for storage/auth, optional for Day 1)
 # supabase>=2.0
 
 # Groq LLM client (Day 4 — answer generation)
