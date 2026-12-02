@@ -29,6 +29,9 @@ def error_response(description: str, detail: str) -> dict:
 @router.post(
     "/upload",
     status_code=201,
+    # form_limits enforces max_files=1 and max_fields=0 during multipart parsing,
+    # inside Starlette's MultiPartParser before any file data is written to disk.
+    # Requires FastAPI >=0.165.0 (upgraded from 0.115.x to support this feature).
     form_limits={"max_files": 1, "max_fields": 0},
     responses={
         400: error_response("Invalid filename, format or contents.", "The file is empty."),

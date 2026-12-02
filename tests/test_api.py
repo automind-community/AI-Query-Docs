@@ -266,3 +266,311 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(Settings.from_env(config_file).CORS_ORIGINS, (
                 "http://localhost:8501", "https://team.example",
             ))
+
+
+class UploadLimitTests(unittest.TestCase):
+    """
+    Focused tests for the upload body-size and multipart-field limits.
+
+    These tests verify that all three enforcement layers work correctly
+    with the installed FastAPI 0.165.0 / Starlette 1.10.0 stack:
+
+    Layer 1 — max_body_size on include_router (api/main.py):
+        Starlette's RequestBodyLimitMiddleware counts bytes from the live
+        request stream and aborts with 413 mid-stream as soon as the limit
+        is crossed — the body is never fully buffered.  Proven via direct
+        ASGI calls that count exactly how many bytes the app consumed.
+
+    Layer 2 — form_limits on the route (api/routers/documents.py):
+        ``form_limits={"max_files": 1, "max_fields": 0}`` passes limits into
+        Starlette's MultiPartParser, whose ``on_headers_finished`` callback
+        raises ``MultiPartException`` as soon as a second file or any text
+        field header is seen — before part data is written.
+
+    Layer 3 — validate_upload (api/services/validation.py):
+        Reads at most ``max_file_size_bytes + 1`` bytes and raises HTTP 413
+        if that threshold is exceeded (byte-exact final check).
+    """
+
+    def setUp(self):
+        self.store = InMemoryDocumentStore()
+        self.app = create_app(settings=Settings(), document_store=self.store)
+        self.client = self.enterContext(TestClient(self.app, raise_server_exceptions=False))
+        self.limit = 10 * 1024 * 1024  # 10 MB
+
+    def _upload(self, filename, content):
+        return self.client.post("/upload", files={"file": (filename, content, "text/plain")})
+
+    def _assert_error(self, response, status, fragment=None):
+        self.assertEqual(response.status_code, status, response.text)
+        self.assertEqual(response.headers.get("content-type"), "application/json")
+        body = response.json()
+        self.assertIn("detail", body)
+        if fragment:
+            self.assertIn(fragment, body["detail"])
+
+    # ------------------------------------------------------------------
+    # Layer 1: body-size limit (FastAPI max_body_size / Starlette
+    # RequestBodyLimitMiddleware) — exercised through direct ASGI calls
+    # so the receive channel is under our control.
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _multipart_body(payload: bytes, filename: str = "over.txt",
+                        boundary: str = "testboundary") -> bytes:
+        """Build a valid single-file multipart body."""
+        b = boundary.encode()
+        return (
+            b"--" + b + b"\r\n"
+            b'Content-Disposition: form-data; name="file"; filename="'
+            + filename.encode() + b'"\r\n'
+            b"Content-Type: text/plain\r\n\r\n"
+            + payload
+            + b"\r\n--" + b + b"--\r\n"
+        )
+
+    def _asgi_post_upload(self, body: bytes, *, content_length: bool = True,
+                          chunk_size: int = 64 * 1024) -> tuple[int, bytes, int]:
+        """
+        Invoke the app's ASGI interface directly, bypassing TestClient.
+
+        Returns ``(status, response_body, bytes_served)`` where
+        ``bytes_served`` is the total body payload the application actually
+        pulled from the receive channel before responding.  If the server
+        rejects mid-stream, this is strictly less than ``len(body)``.
+
+        Args:
+            body:            Raw request body bytes.
+            content_length:  When True, include a Content-Length header;
+                             when False, send none (chunked-style stream).
+            chunk_size:      Size of each http.request message body.
+        """
+        headers = [
+            (b"content-type",
+             f"multipart/form-data; boundary=testboundary".encode()),
+        ]
+        if content_length:
+            headers.append((b"content-length", str(len(body)).encode()))
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/upload",
+            "raw_path": b"/upload",
+            "query_string": b"",
+            "root_path": "",
+            "server": ("testserver", 80),
+            "client": ("testclient", 50000),
+            "headers": headers,
+        }
+
+        chunks = [body[i:i + chunk_size] for i in range(0, len(body), chunk_size)]
+        state = {"index": 0, "served": 0}
+
+        async def receive():
+            if state["index"] >= len(chunks):
+                return {"type": "http.disconnect"}
+            chunk = chunks[state["index"]]
+            state["index"] += 1
+            state["served"] += len(chunk)
+            return {
+                "type": "http.request",
+                "body": chunk,
+                "more_body": state["index"] < len(chunks),
+            }
+
+        messages = []
+
+        async def send(message):
+            messages.append(message)
+
+        import asyncio
+        asyncio.run(self.app(scope, receive, send))
+
+        status = messages[0]["status"]
+        response_body = b"".join(m.get("body", b"") for m in messages[1:])
+        return status, response_body, state["served"]
+
+    def test_oversized_body_rejected_413_before_fully_read(self):
+        """
+        An 11 MB multipart body must be rejected with 413, and the server
+        must stop consuming the stream before the entire body has been read
+        (bytes_served < len(body)) — proving the limit aborts before the
+        whole request is buffered.
+
+        With a declared Content-Length, Starlette's RequestBodyLimitMiddleware
+        can reject from the header alone (observed: 0 bytes served).  Without
+        one, it aborts mid-stream once the byte counter crosses the limit.
+        Both variants are covered: this test declares the header; the
+        no-content-length ASGI test below covers the streaming path.
+        """
+        body = self._multipart_body(b"a" * (self.limit + 1024 * 1024))
+        status, response_body, served = self._asgi_post_upload(body)
+
+        self.assertEqual(status, 413, response_body)
+        self.assertIn(b"limit", response_body)
+        # The core assertion: the app did not read the whole body.
+        self.assertLess(
+            served, len(body),
+            f"Server consumed the full {len(body)} bytes ({served} served) "
+            "before rejecting — the size limit did not abort early.",
+        )
+
+    def test_upload_without_content_length_header_asgi(self):
+        """
+        Genuine chunked-style request with NO Content-Length header,
+        sent through the raw ASGI interface (TestClient always adds one).
+
+        - A small valid upload must succeed with 201.
+        - An oversized upload must still be rejected with 413, proving the
+          body-size limit counts actual stream bytes, not the header.
+        """
+        # Small valid upload — no Content-Length.
+        small = self._multipart_body(b"hello world", filename="hello.txt")
+        status, response_body, served = self._asgi_post_upload(
+            small, content_length=False
+        )
+        self.assertEqual(status, 201, response_body)
+        self.assertEqual(served, len(small))
+
+        # Oversized upload — no Content-Length, must still be rejected.
+        big = self._multipart_body(b"a" * (self.limit + 1024 * 1024),
+                                   filename="over.txt")
+        status, response_body, served = self._asgi_post_upload(
+            big, content_length=False
+        )
+        self.assertEqual(status, 413, response_body)
+        # The stream counter engaged on actual bytes: the server pulled at
+        # least the limit's worth before aborting, but never the whole body.
+        self.assertGreater(served, self.limit,
+                           "Server rejected without reading enough stream bytes "
+                           "for the counter to have engaged.")
+        self.assertLess(served, len(big),
+                        "Server consumed the entire body before rejecting.")
+
+    def test_body_at_limit_framing_headroom_is_accepted(self):
+        """
+        A file body at exactly the 10 MB limit, with multipart framing within
+        the 64 KB headroom added to max_body_size, must not be rejected with 413.
+        """
+        # A valid single-file upload at exactly the size limit must succeed.
+        response = self._upload("at-limit.txt", b"a" * self.limit)
+        self.assertEqual(response.status_code, 201, response.text)
+
+    # ------------------------------------------------------------------
+    # Layer 2: MultiPartParser max_files / max_fields
+    # ------------------------------------------------------------------
+
+    def test_two_files_same_field_name_rejected_400(self):
+        """
+        Two files under the same field name ``file`` must be rejected
+        during parsing, before any file is stored.
+        """
+        response = self.client.post("/upload", files=[
+            ("file", ("one.txt", b"first file content", "text/plain")),
+            ("file", ("two.txt", b"second file content", "text/plain")),
+        ])
+        self._assert_error(response, 400)
+        self.assertEqual(self.store.list_all(), [])
+
+    def test_two_files_different_field_names_rejected_400(self):
+        """
+        Two files under different field names are still two files and must
+        be rejected during parsing.
+        """
+        response = self.client.post("/upload", files=[
+            ("file",  ("a.txt", b"content a", "text/plain")),
+            ("extra", ("b.txt", b"content b", "text/plain")),
+        ])
+        self._assert_error(response, 400)
+        self.assertEqual(self.store.list_all(), [])
+
+    def test_extra_text_field_alongside_file_rejected_400(self):
+        """
+        A text form field alongside the file must be rejected during parsing.
+        """
+        response = self.client.post(
+            "/upload",
+            data={"description": "some text"},
+            files={"file": ("notes.txt", b"hello", "text/plain")},
+        )
+        self._assert_error(response, 400)
+        self.assertEqual(self.store.list_all(), [])
+
+    def test_text_only_field_no_file_rejected_400(self):
+        """
+        A request with only a text field (no file) is rejected during parsing.
+        """
+        response = self.client.post("/upload", data={"field": "value"})
+        # Either 400 (zero files, so endpoint validation fails) or 422 (FastAPI
+        # sees no file parameter).  Either way it must not be 201.
+        self.assertIn(response.status_code, (400, 422))
+        self.assertEqual(self.store.list_all(), [])
+
+    def test_three_files_rejected_and_nothing_stored(self):
+        """Three files must be rejected; the store remains empty."""
+        response = self.client.post("/upload", files=[
+            ("file", (f"f{i}.txt", f"content {i}".encode(), "text/plain"))
+            for i in range(3)
+        ])
+        self._assert_error(response, 400)
+        self.assertEqual(self.store.list_all(), [])
+
+    def test_rejection_does_not_partially_store_first_file(self):
+        """
+        When a second file triggers rejection the first file must NOT have
+        been committed to the store (atomicity guarantee).
+        """
+        self.client.post("/upload", files=[
+            ("file", ("first.txt", b"first", "text/plain")),
+            ("file", ("second.txt", b"second", "text/plain")),
+        ])
+        self.assertFalse(self.store.exists_by_filename("first.txt"))
+        self.assertFalse(self.store.exists_by_filename("second.txt"))
+
+    # ------------------------------------------------------------------
+    # Layer 3: validate_upload byte-level size check
+    # ------------------------------------------------------------------
+
+    def test_file_one_byte_over_limit_rejected_413(self):
+        """validate_upload rejects a file that is exactly one byte too large."""
+        self._assert_error(
+            self._upload("over.txt", b"a" * (self.limit + 1)),
+            413, "limit",
+        )
+        self.assertEqual(self.store.list_all(), [])
+
+    def test_file_at_exactly_limit_accepted(self):
+        """A file of exactly 10 MB must be accepted (limit is inclusive)."""
+        response = self._upload("at-limit.txt", b"a" * self.limit)
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(response.json()["document"]["size_bytes"], self.limit)
+
+    def test_413_response_is_json_not_plaintext(self):
+        """HTTP 413 responses must always have Content-Type: application/json."""
+        response = self._upload("over.txt", b"a" * (self.limit + 1))
+        self.assertEqual(response.status_code, 413)
+        self.assertIn("application/json", response.headers["content-type"])
+        self.assertIn("detail", response.json())
+
+    # ------------------------------------------------------------------
+    # Valid upload — regression guard
+    # ------------------------------------------------------------------
+
+    def test_valid_single_pdf_upload_succeeds(self):
+        """A correctly formed single-file PDF upload must still return 201."""
+        pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF"
+        response = self.client.post(
+            "/upload", files={"file": ("report.pdf", pdf, "application/pdf")}
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["document"]["filename"], "report.pdf")
+
+    def test_valid_single_txt_upload_succeeds(self):
+        """A correctly formed single-file TXT upload must still return 201."""
+        response = self._upload("notes.txt", b"Hello world.")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(len(self.store.list_all()), 1)
