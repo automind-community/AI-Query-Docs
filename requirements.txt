@@ -6,7 +6,8 @@ python-dotenv>=1.0
 # Document processing (Day 1-3)
 PyMuPDF>=1.24.0          # PDF text extraction (fitz)
 
-# API (Gul Shair's module)
+# API — requires >=0.165.0 for form_limits (per-route multipart field limits)
+# and max_body_size (per-router body size cap) on include_router()
 fastapi>=0.165.0,<1
 pydantic>=2,<3
 uvicorn
@@ -25,5 +26,5 @@ sentence-transformers>=3.0
 # Supabase (client SDK - used later for storage/auth, optional for Day 1)
 # supabase>=2.0
 
-# Groq LLM client (Day 4 — answer generation)
-# groq>=0.9
+# Groq LLM client (Day 5 — answer generation)
+groq>=0.9
