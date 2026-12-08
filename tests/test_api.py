@@ -15,14 +15,67 @@ from fastapi.testclient import TestClient
 from api.config import Settings
 from api.main import create_app
 from api.schemas import AskResponse
+from api.services.qa import MockQAService
+from api.services.pipeline import IngestResult
 from api.services.storage import InMemoryDocumentStore
+
+# ---------------------------------------------------------------------------
+# Shared test fixtures
+# ---------------------------------------------------------------------------
+
+# A structurally valid single-page PDF that PyMuPDF can open and extract text
+# from.  The minimal stub used before this ("%%PDF-1.4\n1 0 obj\n<<>>\n...")
+# has zero pages and no xref table — PyMuPDF 2.x raises ExtractionError on
+# it, causing the pipeline to return status="failed" and the router to 400.
+VALID_PDF = (
+    b"%PDF-1.4\n"
+    b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+    b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+    b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]\n"
+    b"   /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n"
+    b"4 0 obj\n<< /Length 44 >>\nstream\n"
+    b"BT /F1 12 Tf 100 700 Td (Hello PDF) Tj ET\n"
+    b"endstream\nendobj\n"
+    b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n"
+    b"xref\n0 6\n0000000000 65535 f \n"
+    b"0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n"
+    b"0000000266 00000 n \n0000000360 00000 n \n"
+    b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n452\n%%EOF"
+)
+
+# Sentinel returned by the patched ingest_document in contract tests.
+# "skipped" means DATABASE_URL is absent → router produces status="stored_mock"
+# → message="Document stored." — the value every contract assertion expects.
+_INGEST_SKIPPED = IngestResult(doc_id=uuid4(), status="skipped", n_chunks=0)
 
 
 class APIContractTests(unittest.TestCase):
     def setUp(self):
         self.store = InMemoryDocumentStore()
-        self.app = create_app(settings=Settings(), document_store=self.store)
+        # qa_service is injected explicitly so this contract test always sees
+        # the deterministic mock, regardless of ambient DATABASE_URL /
+        # GROQ_API_KEY credentials (QA_MODE=auto would otherwise switch to
+        # the real RAG pipeline when both are configured).
+        self.app = create_app(
+            settings=Settings(),
+            document_store=self.store,
+            qa_service=MockQAService(),
+        )
+        # ingest_document is patched to return "skipped" so these contract
+        # tests are independent of live Supabase connectivity.  DATABASE_URL
+        # is present in .env for production use; without this patch the
+        # pipeline would attempt a real DB connection and change the response
+        # message from "Document stored." to the indexing-failed variant.
+        # The pipeline has its own isolated tests in test_pipeline.py.
+        self._ingest_patch = patch(
+            "api.routers.documents.ingest_document",
+            return_value=_INGEST_SKIPPED,
+        )
+        self._ingest_patch.start()
         self.client = self.enterContext(TestClient(self.app))
+
+    def tearDown(self):
+        self._ingest_patch.stop()
 
     def upload(self, filename, content, mime="application/octet-stream"):
         return self.client.post("/upload", files={"file": (filename, content, mime)})
@@ -80,7 +133,7 @@ class APIContractTests(unittest.TestCase):
     def test_upload_returns_full_record_and_retains_original_bytes(self):
         cases = [
             ("Résumé.TxT", "Résumé\n".encode("utf-8-sig"), "TXT"),
-            ("guide.PDF", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF", "PDF"),
+            ("guide.PDF", VALID_PDF, "PDF"),
         ]
         for name, content, file_type in cases:
             with self.subTest(name=name):
@@ -145,7 +198,7 @@ class APIContractTests(unittest.TestCase):
     def test_sanitizes_posix_and_windows_paths(self):
         for path, name in [("../../evil.txt", "evil.txt"), (r"C:\folder\guide.pdf", "guide.pdf")]:
             with self.subTest(path=path):
-                response = self.upload(path, b"%PDF-1.4\n")
+                response = self.upload(path, VALID_PDF)
                 self.assertEqual(response.status_code, 201, response.text)
                 self.assertEqual(response.json()["document"]["filename"], name)
 
@@ -297,6 +350,15 @@ class UploadLimitTests(unittest.TestCase):
         self.app = create_app(settings=Settings(), document_store=self.store)
         self.client = self.enterContext(TestClient(self.app, raise_server_exceptions=False))
         self.limit = 10 * 1024 * 1024  # 10 MB
+        # Patch ingest_document so upload tests are independent of live DB.
+        self._ingest_patch = patch(
+            "api.routers.documents.ingest_document",
+            return_value=_INGEST_SKIPPED,
+        )
+        self._ingest_patch.start()
+
+    def tearDown(self):
+        self._ingest_patch.stop()
 
     def _upload(self, filename, content):
         return self.client.post("/upload", files={"file": (filename, content, "text/plain")})
@@ -562,9 +624,8 @@ class UploadLimitTests(unittest.TestCase):
 
     def test_valid_single_pdf_upload_succeeds(self):
         """A correctly formed single-file PDF upload must still return 201."""
-        pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF"
         response = self.client.post(
-            "/upload", files={"file": ("report.pdf", pdf, "application/pdf")}
+            "/upload", files={"file": ("report.pdf", VALID_PDF, "application/pdf")}
         )
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["document"]["filename"], "report.pdf")

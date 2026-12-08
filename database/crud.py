@@ -75,6 +75,7 @@ def create_document(
     file_size_bytes: int | None = None,
     supabase_path: str | None = None,
     doc_metadata: dict | None = None,
+    document_id: uuid.UUID | None = None,
 ) -> Document:
     """
     Insert a new Document row and return the ORM object.
@@ -91,11 +92,17 @@ def create_document(
         supabase_path:    Storage path in Supabase bucket (set after upload).
         doc_metadata:     Any extra key/value pairs (author, language, …).
                           Stored in the ``metadata`` JSONB column.
+        document_id:      Optional pre-generated UUID.  The API layer
+                          generates the doc_id it returns to clients and
+                          passes it here so the API record, the database
+                          row and the citation trail share ONE identifier.
+                          When omitted, a fresh UUID is generated.
 
     Returns:
         The newly created :class:`Document` instance (pending commit).
     """
     doc = Document(
+        id=document_id if document_id is not None else uuid.uuid4(),
         filename=filename,
         file_type=file_type,
         file_size_bytes=file_size_bytes,

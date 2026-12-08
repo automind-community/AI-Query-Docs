@@ -12,6 +12,7 @@ from api.schemas import (
     ErrorResponse,
     UploadResponse,
 )
+from api.services.pipeline import delete_document_vectors, ingest_document
 from api.services.storage import DocumentConflictError
 from api.services.validation import validate_upload
 
@@ -45,24 +46,54 @@ def upload_document(
     store: DocumentStoreDep,
 ) -> UploadResponse:
     """Store one PDF or UTF-8 TXT file (default limit 10 MB). Filenames must be unique
-    ignoring case. Scanned PDFs/OCR are not supported for text extraction.
+    ignoring case. Scanned PDFs/OCR are not supported for text extraction. When the
+    database is configured, the document is also indexed for question answering;
+    extraction failures are reported as invalid contents (400), while indexing
+    infrastructure failures leave the document stored with status "failed".
     """
+    from extraction.extractor import ExtractionError
+
     upload = validate_upload(file, settings)
+    doc_id = uuid4()
+
+    # --- Index the document for retrieval (vector store) ---
+    # ingest_document is a no-op returning status="skipped" when the
+    # database is not configured, so mock-mode behaviour is unchanged.
+    ingest = ingest_document(
+        doc_id, upload.filename, upload.file_type, upload.raw_bytes
+    )
+
+    if ingest.status == "failed" and ingest.reason.startswith("Extraction failed"):
+        # Unusable contents (scanned PDF, undecodable text) — nothing was
+        # stored in the database; reject the upload outright.
+        raise HTTPException(400, "The file could not be read as text. "
+                                 "Scanned PDFs are not supported.")
+
+    # --- Store the record and raw bytes ---
+    status = "stored_mock" if ingest.status == "skipped" else ingest.status
     record = DocumentRecord(
-        doc_id=uuid4(),
+        doc_id=doc_id,
         filename=upload.filename,
         file_type=upload.file_type,
         size_bytes=len(upload.raw_bytes),
         uploaded_at=datetime.now(timezone.utc),
-        status="stored_mock",
+        status=status,
     )
     try:
         store.add(record, upload.raw_bytes)
     except DocumentConflictError as exc:
+        # Roll back the freshly ingested vectors so the filename conflict
+        # does not leave an orphaned document in the vector store.
+        if ingest.status == "indexed":
+            delete_document_vectors(doc_id)
         raise HTTPException(409, str(exc)) from exc
-    # TODO (Day 5 Backend Integration): Enqueue Furqan's PDF/TXT extraction and
-    # chunking for this stored doc_id, then persist its indexed or failed status.
-    return UploadResponse(document=record, message="Document stored.")
+
+    message = "Document stored."
+    if status == "indexed":
+        message = f"Document stored and indexed ({ingest.n_chunks} chunks)."
+    elif status == "failed":
+        message = "Document stored, but indexing failed. It will not be searchable."
+    return UploadResponse(document=record, message=message)
 
 
 @router.get("/documents")
@@ -80,7 +111,16 @@ def delete_document(
     doc_id: Annotated[UUID, Path(description="Document ID returned by POST /upload.")],
     store: DocumentStoreDep,
 ) -> DeleteDocumentResponse:
-    """Remove a stored document and release its filename for reuse."""
+    """Remove a stored document and release its filename for reuse. When the
+    database is configured, the document's chunks and embeddings are removed
+    as well (ON DELETE CASCADE)."""
     if not store.delete(doc_id):
         raise HTTPException(404, "Document not found.")
+    # Best-effort vector cleanup; a document that was never indexed simply
+    # returns False.  Errors must not fail the HTTP deletion — the record is
+    # already gone from the store.
+    try:
+        delete_document_vectors(doc_id)
+    except Exception:  # pragma: no cover - defensive
+        pass
     return DeleteDocumentResponse(doc_id=doc_id, deleted=True, message="Document deleted.")
