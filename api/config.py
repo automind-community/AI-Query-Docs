@@ -21,6 +21,11 @@ class Settings(BaseModel):
     MAX_FILE_SIZE_MB: int = Field(default=10, gt=0)
     ALLOWED_EXTENSIONS: ClassVar[tuple[str, ...]] = (".pdf", ".txt")
 
+    # ---- Credentials (safe empty-string defaults) ----
+    # Loaded from .env by from_env(); never logged or exposed in responses.
+    DATABASE_URL: str = Field(default="")
+    GROQ_API_KEY: str = Field(default="")
+
     # ---- Retrieval relevance (Day 5 "not found" handling) ----
     # Cosine similarity threshold from all-MiniLM-L6-v2 (384-dim).  Related
     # text pairs typically score 0.30-0.60; unrelated pairs fall below ~0.25.
