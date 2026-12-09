@@ -1,7 +1,5 @@
 """FastAPI application factory and Uvicorn entry point."""
 
-import os
-
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -19,13 +17,18 @@ def _select_qa_service(settings: Settings) -> QAService:
 
     "auto" (default):
         Use the real RAG pipeline when both ``DATABASE_URL`` and
-        ``GROQ_API_KEY`` are present; otherwise fall back to the mock so
-        the API still boots and health checks pass.
+        ``GROQ_API_KEY`` are present in the supplied settings; otherwise
+        fall back to the mock so the API still boots and health checks pass.
     "rag":
         Force the real pipeline.  Fails at question time (HTTP 503) if
         credentials are missing — misconfiguration is loud, not silent.
     "mock":
         Force the cited mock response (deterministic contract tests).
+
+    Credentials are read from the ``settings`` object (populated by
+    ``Settings.from_env()``) rather than directly from ``os.getenv()`` so
+    that values supplied only in ``.env`` — without being exported to the
+    process environment — are correctly detected.
 
     The RAG pipeline's not-found handling lives in
     :class:`api.services.rag.RAGQAService`: when no retrieved chunk meets
@@ -33,8 +36,8 @@ def _select_qa_service(settings: Settings) -> QAService:
     provided documents." response without calling the LLM.
     """
     mode = settings.QA_MODE.strip().lower()
-    has_db = bool(os.getenv("DATABASE_URL", "").strip())
-    has_groq = bool(os.getenv("GROQ_API_KEY", "").strip())
+    has_db = bool(settings.DATABASE_URL)
+    has_groq = bool(settings.GROQ_API_KEY)
 
     if mode == "mock":
         return MockQAService()

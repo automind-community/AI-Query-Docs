@@ -53,11 +53,17 @@ def indexing_enabled() -> bool:
     """
     Return True when the database is configured for vector storage.
 
+    Reads ``DATABASE_URL`` from ``Settings.from_env()``, which checks
+    ``os.environ`` first and falls back to ``.env`` via ``dotenv_values()``.
+    This means values supplied only in ``.env`` (without being exported to
+    the process environment) are correctly detected.
+
     The embedding model (sentence-transformers) runs locally, so only
     DATABASE_URL is strictly required for indexing.  GROQ_API_KEY is checked
     separately by RAGQAService at question-answering time.
     """
-    return bool(os.getenv("DATABASE_URL", "").strip())
+    from api.config import Settings
+    return bool(Settings.from_env().DATABASE_URL)
 
 
 # ---------------------------------------------------------------------------
