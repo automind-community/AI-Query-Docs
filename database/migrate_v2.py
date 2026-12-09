@@ -41,6 +41,22 @@ MIGRATION_STEPS: list[tuple[str, str]] = [
         "CREATE EXTENSION IF NOT EXISTS vector;",
     ),
     (
+        "Add documents.file_type column",
+        "ALTER TABLE documents ADD COLUMN IF NOT EXISTS file_type text;",
+    ),
+    (
+        "Add documents.file_size_bytes column",
+        "ALTER TABLE documents ADD COLUMN IF NOT EXISTS file_size_bytes bigint;",
+    ),
+    (
+        "Add documents.supabase_path column",
+        "ALTER TABLE documents ADD COLUMN IF NOT EXISTS supabase_path text;",
+    ),
+    (
+        "Add documents.metadata column",
+        "ALTER TABLE documents ADD COLUMN IF NOT EXISTS metadata jsonb DEFAULT '{}'::jsonb;",
+    ),
+    (
         "Add chunk_index column",
         "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS chunk_index integer;",
     ),

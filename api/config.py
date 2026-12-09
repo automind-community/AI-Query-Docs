@@ -21,6 +21,24 @@ class Settings(BaseModel):
     MAX_FILE_SIZE_MB: int = Field(default=10, gt=0)
     ALLOWED_EXTENSIONS: ClassVar[tuple[str, ...]] = (".pdf", ".txt")
 
+    # ---- Retrieval relevance (Day 5 "not found" handling) ----
+    # Cosine similarity threshold from all-MiniLM-L6-v2 (384-dim).  Related
+    # text pairs typically score 0.30-0.60; unrelated pairs fall below ~0.25.
+    # Chunks scoring under this are treated as NOT relevant and are dropped
+    # before the LLM is called; if nothing survives, the API returns the
+    # "Not found in the provided documents." response.
+    RETRIEVAL_MIN_SCORE: float = Field(default=0.30, ge=0.0, le=1.0)
+    # How many top-scoring chunks to retrieve per question.
+    RETRIEVAL_TOP_K: int = Field(default=5, ge=1)
+
+    # ---- Question-answering mode ----
+    # "auto"   (default) - use the real RAG pipeline when both DATABASE_URL
+    #                      and GROQ_API_KEY are configured, else the mock.
+    # "rag"                  - force the real RAG pipeline (fails loudly if
+    #                           credentials are missing).
+    # "mock"                 - force the cited mock service (tests / demos).
+    QA_MODE: str = Field(default="auto")
+
     @property
     def max_file_size_bytes(self) -> int:
         return self.MAX_FILE_SIZE_MB * 1024 * 1024

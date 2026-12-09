@@ -129,6 +129,7 @@ class RetrievalService:
         question: str,
         session: Session,
         top_k: int | None = None,
+        min_score: float = 0.0,
     ) -> list[RetrievalResult]:
         """
         Find the most semantically relevant chunks for ``question``.
@@ -140,18 +141,29 @@ class RetrievalService:
                       lifecycle (open, commit, close).
             top_k:    How many results to return.  Defaults to
                       ``self.default_top_k``.  Must be a positive integer.
+            min_score: Minimum cosine-similarity score for a chunk to be
+                      considered relevant (default 0.0 = no filtering).
+                      Chunks scoring below this are silently dropped, so a
+                      question whose best match is weak returns ``[]``.
+                      Must be within [0.0, 1.0].
 
         Returns:
             A list of :class:`RetrievalResult` objects ordered by similarity
             score descending (most relevant first).  Returns an empty list
-            when the question is empty/whitespace or no embedded chunks exist.
+            when the question is empty/whitespace, no embedded chunks exist,
+            or no chunk scores at least ``min_score``.
 
         Raises:
-            ValueError: If ``top_k`` is not a positive integer.
+            ValueError: If ``top_k`` is not a positive integer or
+                        ``min_score`` is outside [0.0, 1.0].
         """
         k = top_k if top_k is not None else self.default_top_k
         if k < 1:
             raise ValueError(f"top_k must be at least 1, got {k}.")
+        if not (0.0 <= min_score <= 1.0):
+            raise ValueError(
+                f"min_score must be within [0.0, 1.0], got {min_score}."
+            )
 
         # --- Validate question ---
         cleaned = question.strip() if isinstance(question, str) else ""
@@ -167,8 +179,22 @@ class RetrievalService:
         logger.debug("Searching top-%d chunks.", k)
         hits = search_similar_chunks(session, query_vector, top_k=k)
 
+        # --- Relevance threshold (Day 5 "not found" handling) ---
+        # Drop chunks whose cosine similarity falls below min_score so the
+        # LLM is never invoked with only weakly-related context.  With the
+        # all-MiniLM-L6-v2 model, related passages score 0.30+ while
+        # unrelated ones stay below ~0.25, so a threshold of 0.30 (the
+        # configurable default) cleanly separates the two regimes.
+        if min_score > 0.0 and hits:
+            before = len(hits)
+            hits = [(chunk, score) for chunk, score in hits if score >= min_score]
+            logger.debug(
+                "Relevance filter (min_score=%.2f): kept %d of %d chunks.",
+                min_score, len(hits), before,
+            )
+
         if not hits:
-            logger.debug("No embedded chunks found in the database.")
+            logger.debug("No relevant chunks above threshold — returning [].")
             return []
 
         # --- Enrich with document metadata ---
